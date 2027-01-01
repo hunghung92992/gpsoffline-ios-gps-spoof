@@ -47,7 +47,9 @@ jobs:
           set -euo pipefail
           LIB="rust-bridge/target/${{ env.RUST_TARGET }}/release/librust_bridge.a"
           ls -lh "$LIB"
-          nm -gU "$LIB" 2>/dev/null | grep -E " _rb_(tunnel|location|last_error)" | head -20
+          SYMS=$(nm -gU "$LIB" 2>/dev/null || true)
+          echo "$SYMS" | grep -E " _rb_(tunnel|location|last_error)"
+          echo "$SYMS" | grep -q " _rb_tunnel_new"
 
       # -- Phase 3: Assemble IdeviceFFI.xcframework -------------------------
       - name: Assemble xcframework
