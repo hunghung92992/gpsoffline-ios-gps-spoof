@@ -1,0 +1,5 @@
+module IdeviceFFI {
+    header "rust_bridge.h"
+    header "idevice.h"
+    export *
+}

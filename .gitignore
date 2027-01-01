@@ -1,0 +1,16 @@
+# Rust
+rust-bridge/target/
+rust-bridge/Cargo.lock
+
+# Xcode
+*.xcodeproj
+build/
+DerivedData/
+*.ipa
+Payload/
+
+# macOS
+.DS_Store
+
+# Misc
+*.log
