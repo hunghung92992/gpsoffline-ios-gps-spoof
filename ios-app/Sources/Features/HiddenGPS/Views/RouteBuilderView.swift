@@ -23,7 +23,7 @@ public struct RouteBuilderView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 // Preview map
-                LegacyGPSMapView(vm: vm)
+                GPSMapView(vm: vm)
                     .frame(height: 300)
 
                 // Waypoints list
@@ -32,8 +32,8 @@ public struct RouteBuilderView: View {
                         HStack {
                             Text(idx == 0 ? "A" : idx == vm.routeDraft.waypoints.count - 1 ? "X" : String(UnicodeScalar(65 + idx) ?? "B"))
                             Circle().fill().frame(width: 8, height: 8)
-                            Text(wp.coordinate.latitude.formatted(.number(.precision(3))) + ", "
-                                 + wp.coordinate.longitude.formatted(.number(.precision(3))))
+                            Text(wp.coordinate.latitude.formatted(.number.precision(.fractionLength(3))) + ", "
+                                 + wp.coordinate.longitude.formatted(.number.precision(.fractionLength(3))))
                             Spacer()
                             if let dur = wp.pauseDuration, dur > 0 {
                                 Text("\(Int(dur))s").font(.caption).foregroundColor(.secondary)
@@ -93,9 +93,9 @@ public struct RouteBuilderView: View {
                 })
             }
             .sheet(isPresented: $editTimeWindow) {
-                TimeWindowEditor(start: $startTime, finish: $finishTime, onSave: {
-                    vm.routeDraft.startTime = $0.start
-                    vm.routeDraft.finishTime = $0.finish
+                TimeWindowEditor(start: $startTime, finish: $finishTime, onSave: { start, finish in
+                    vm.routeDraft.startTime = start
+                    vm.routeDraft.finishTime = finish
                 })
             }
         }
@@ -109,9 +109,6 @@ public struct RouteBuilderView: View {
         }
         return "Thay đổi khung giờ"
     }
-
-    // Auto-reopen on edit
-    private var showingAddressSearch: Bool = false
 }
 
 public struct SpeedEditor: View {
@@ -120,11 +117,12 @@ public struct SpeedEditor: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var customSpeed = 35.0
+    @State private var showingCustom = false
 
     public init(speed: Binding<Double>, onSave: @escaping (Double) -> Void) {
         _speed = speed
         self.onSave = onSave
-        _customSpeed = State(initialValue: 35.0)
+        _customSpeed = State(initialValue: speed.wrappedValue)
     }
 
     public var body: some View {
@@ -134,6 +132,7 @@ public struct SpeedEditor: View {
                     if preset == .custom {
                         Button {
                             customSpeed = speed
+                            showingCustom = true
                         } label: {
                             HStack {
                                 Text("Tùy chỉnh")
@@ -144,9 +143,11 @@ public struct SpeedEditor: View {
                         .sheet(isPresented: $showingCustom) {
                             CustomSpeedEditor(defaultSpeed: customSpeed) { newSpeed in
                                 customSpeed = newSpeed
+                                speed = newSpeed
+                                onSave(newSpeed)
+                                dismiss()
                             }
                         }
-                        .onChange(of: customSpeed) { new in customSpeed = new }
                     } else {
                         Button {
                             speed = preset.rawValue
@@ -159,7 +160,6 @@ public struct SpeedEditor: View {
                 }
             }
             .navigationTitle("Chọn tốc độ")
-            @State private var showingCustom = false
         }
     }
 }
@@ -167,7 +167,7 @@ public struct SpeedEditor: View {
 public struct TimeWindowEditor: View {
     @Binding var start: Date
     @Binding var finish: Date
-    var onSave: (start: Date, finish: Date) -> Void
+    var onSave: (Date, Date) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -187,7 +187,7 @@ public struct TimeWindowEditor: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Lưu") {
-                        onSave(start: start, finish: finish)
+                        onSave(start, finish)
                         dismiss()
                     }
                 }

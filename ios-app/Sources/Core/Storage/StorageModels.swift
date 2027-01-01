@@ -81,6 +81,17 @@ public final class SavedRoute {
         finishTimeEpoch.timeIntervalSince1970 == 0 ? nil : finishTimeEpoch
     }
 
+    public var totalDistance: Double {
+        let wps = waypoints
+        guard wps.count >= 2 else { return 0 }
+        var total = 0.0
+        for i in 0 ..< wps.count - 1 {
+            total += RouteInterpolator.distance(from: wps[i].coordinate,
+                                                to: wps[i + 1].coordinate)
+        }
+        return total
+    }
+
     // MARK: - Waypoint serialization
 
     struct WaypointDTO: Codable {

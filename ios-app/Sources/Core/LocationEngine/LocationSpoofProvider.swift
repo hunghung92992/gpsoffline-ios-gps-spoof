@@ -7,20 +7,56 @@ import Combine
 
 /// Represents a point on the simulated route with optional timestamp.
 public struct SpoofWaypoint: Identifiable, Codable, Equatable {
-    public let id = UUID()
+    public let id: UUID
     public let coordinate: CLLocationCoordinate2D
     public let timestamp: Date?
     public let pauseDuration: TimeInterval? // seconds to pause at waypoint (nil = move through)
     public let address: String? // optional human-readable address
 
-    public init(coordinate: CLLocationCoordinate2D,
+    public init(id: UUID = UUID(),
+                coordinate: CLLocationCoordinate2D,
                 timestamp: Date? = nil,
                 pauseDuration: TimeInterval? = nil,
                 address: String? = nil) {
+        self.id = id
         self.coordinate = coordinate
         self.timestamp = timestamp
         self.pauseDuration = pauseDuration
         self.address = address
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, latitude, longitude, timestamp, pauseDuration, address
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        let lat = try c.decode(Double.self, forKey: .latitude)
+        let lng = try c.decode(Double.self, forKey: .longitude)
+        self.coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        self.timestamp = try c.decodeIfPresent(Date.self, forKey: .timestamp)
+        self.pauseDuration = try c.decodeIfPresent(TimeInterval.self, forKey: .pauseDuration)
+        self.address = try c.decodeIfPresent(String.self, forKey: .address)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(coordinate.latitude, forKey: .latitude)
+        try c.encode(coordinate.longitude, forKey: .longitude)
+        try c.encodeIfPresent(timestamp, forKey: .timestamp)
+        try c.encodeIfPresent(pauseDuration, forKey: .pauseDuration)
+        try c.encodeIfPresent(address, forKey: .address)
+    }
+
+    public static func == (lhs: SpoofWaypoint, rhs: SpoofWaypoint) -> Bool {
+        lhs.id == rhs.id &&
+        lhs.coordinate.latitude == rhs.coordinate.latitude &&
+        lhs.coordinate.longitude == rhs.coordinate.longitude &&
+        lhs.timestamp == rhs.timestamp &&
+        lhs.pauseDuration == rhs.pauseDuration &&
+        lhs.address == rhs.address
     }
 }
 

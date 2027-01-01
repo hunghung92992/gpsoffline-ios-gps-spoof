@@ -38,9 +38,9 @@ public struct ConnectionSettingsView: View {
                 }
 
                 Section("Trạng thái") {
-                    LabeledContent(label: "Kết nối", value: vm.connectionStatus)
+                    LabeledContent("Kết nối", value: vm.connectionStatus)
                     if let name = vm.pairingFileName {
-                        LabeledContent(label: "Tệp ghim đôi", value: name)
+                        LabeledContent("Tệp ghim đôi", value: name)
                     }
                     if let err = vm.connectionError {
                         Text(err).font(.caption).foregroundColor(.red)
@@ -52,7 +52,7 @@ public struct ConnectionSettingsView: View {
                         vm.rppairingPort = UInt16(manualPort) ?? 49152
                         Task { await vm.testConnection() }
                     }
-                    Button(role: .destructive, "Khôi phục mặc định") {
+                    Button("Khôi phục mặc định", role: .destructive) {
                         vm.loopbackIP = "10.7.0.1"
                         vm.rppairingPort = 49152
                         manualPort = "49152"

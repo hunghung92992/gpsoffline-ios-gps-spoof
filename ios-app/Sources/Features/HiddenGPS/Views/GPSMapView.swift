@@ -68,6 +68,7 @@ public struct GPSMapView: UIViewRepresentable {
         }
 
         /// Rebuild overlays when underlying data changes (hash-based).
+        @MainActor
         func syncOverlays(on map: MKMapView, vm: HiddenGPSViewModel) {
             let lat1 = vm.fixedPoint?.coordinate.latitude ?? 0
             let lat2 = vm.randomCenter?.coordinate.latitude ?? 0
@@ -151,8 +152,8 @@ public struct GPSMapView: UIViewRepresentable {
 
 /// Simple pin annotation.
 public final class PinAnnotation: NSObject, MKAnnotation {
-    public let coordinate: CLLocationCoordinate2D
-    public let title: String?
+    @objc public let coordinate: CLLocationCoordinate2D
+    @objc public let title: String?
 
     public init(for coordinate: CLLocationCoordinate2D, title: String) {
         self.coordinate = coordinate

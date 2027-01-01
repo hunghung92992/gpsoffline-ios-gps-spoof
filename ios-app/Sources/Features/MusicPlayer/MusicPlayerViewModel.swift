@@ -65,7 +65,10 @@ public final class MusicPlayerViewModel: ObservableObject {
         let dest = docs.appendingPathComponent(url.lastPathComponent)
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        try? FileManager.default.copyItem(at: url, to: dest, replacingIfDestinationExists: true)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            try? FileManager.default.removeItem(at: dest)
+        }
+        try? FileManager.default.copyItem(at: url, to: dest)
         reloadSongs()
     }
 

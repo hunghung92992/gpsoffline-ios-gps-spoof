@@ -2,6 +2,7 @@
 
 import SwiftUI
 import AVFoundation
+import UniformTypeIdentifiers
 
 public struct MusicPlayerView: View {
     @EnvironmentObject var musicVM: MusicPlayerViewModel
@@ -41,7 +42,7 @@ public struct MusicPlayerView: View {
                 }
 
                 // Progress bar
-                Slider(value: musicVM.seekBinding, in: 0...musicVM.duration)
+                Slider(value: musicVM.seekBinding, in: 0...max(musicVM.duration, 1))
                     .padding(.horizontal, 24)
                     .padding(.vertical, 8)
 
@@ -90,7 +91,7 @@ public struct MusicPlayerView: View {
                                  total: musicVM.sleepTimerRemaining + musicVM.sleepTimerRemaining + 60)
                         .progressViewStyle(.linear)
                         .opacity(0.3)
-                    Label(musicVM.sleepTimerRemaining.formatted(.number(.precision(.fractionLength(0)))),
+                    Label(musicVM.sleepTimerRemaining.formatted(.number.precision(.fractionLength(0))),
                           systemImage: "timer")
                         .font(.caption)
                         .foregroundColor(.red)
@@ -171,16 +172,15 @@ public struct SleepTimerPicker: View {
 
                 HStack {
                     Picker("Giờ", selection: $selectedHour) {
-                        ForEach(0...2, id: \.self) { h in Text("\(h)").tag(h) }
-                        ForEach(3...9, id: \.self) { h in Text("\(h)").tag(h) }
+                        ForEach(0...23, id: \.self) { h in Text("\(h)").tag(h) }
                     }
                     .pickerStyle(WheelPickerStyle())
                     .frame(width: 60)
 
-                    Text(':')
+                    Text(":")
 
                     Picker("Phút", selection: $selectedMinute) {
-                        ForEach(0...55, id: \.self) { m in Text(String(format: "%02d", m)).tag(m) }
+                        ForEach(0...59, id: \.self) { m in Text(String(format: "%02d", m)).tag(m) }
                     }
                     .pickerStyle(WheelPickerStyle())
                     .frame(width: 60)
@@ -220,11 +220,9 @@ public struct FileImporterView: UIViewControllerRepresentable {
     }
 
     public func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let types = UTType(filenameExtension: "mp3")
-            || UTType(filenameExtension: "m4a")
-            || UTType(filenameExtension: "wav")
-            || UTType(filenameExtension: "aac")
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [types], asCopy: false)
+        let extTypes = ["mp3", "m4a", "wav", "aac"].compactMap { UTType(filenameExtension: $0) }
+        let types: [UTType] = extTypes.isEmpty ? [.audio] : extTypes
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = false
         return picker
@@ -236,13 +234,15 @@ public struct FileImporterView: UIViewControllerRepresentable {
         Coordinator(onPick)
     }
 
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+    public final class Coordinator: NSObject, UIDocumentPickerDelegate {
         let onPick: (URL) -> Void
         init(_ onPick: @escaping (URL) -> Void) { self.onPick = onPick }
 
-        func documentPicker(_ controller: UIDocumentPickerViewController,
-                            didPickDocumentsAt urls: [URL]) {
-            urls.first.map(onPick)
+        public func documentPicker(_ controller: UIDocumentPickerViewController,
+                                   didPickDocumentsAt urls: [URL]) {
+            if let first = urls.first {
+                onPick(first)
+            }
         }
     }
 }

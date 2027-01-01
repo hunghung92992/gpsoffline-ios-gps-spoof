@@ -47,16 +47,16 @@ public struct SavedItemsView: View {
                     VStack(alignment: .leading) {
                         Text(place.name)
                             .font(.headline)
-                        Text("\(place.address ?? "")")
+                        Text(place.note)
                             .font(.caption)
                             .foregroundColor(.secondary)
                         Text(String(format: "%.5f, %.5f", place.latitude, place.longitude))
                             .font(.caption2)
-                            .foregroundColor(.placeholderText)
+                            .foregroundColor(Color(uiColor: .placeholderText))
                     }
                     Spacer()
                     Button {
-                        vm.fixedPoint = SpoofWaypoint(coordinate: place.coordinate, address: place.address)
+                        vm.fixedPoint = SpoofWaypoint(coordinate: place.coordinate, address: place.note.isEmpty ? nil : place.note)
                         vm.gpsMode = .fixedPoint
                         vm.masterEnabled = true
                         vm.randomRadius = place.defaultRandomRadius
@@ -97,7 +97,7 @@ public struct SavedItemsView: View {
                         .foregroundColor(.secondary)
                     Text(String(format: "%.1f km", route.totalDistance / 1000))
                         .font(.caption2)
-                        .foregroundColor(.placeholderText)
+                        .foregroundColor(Color(uiColor: .placeholderText))
                 }
             }
         }

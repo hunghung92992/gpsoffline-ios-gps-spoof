@@ -59,13 +59,14 @@ public final class HiddenGPSViewModel: ObservableObject {
 
     // MARK: - Dependencies
 
-    private let provider: LocationSpoofProvider
+    private var provider: any LocationSpoofProvider
     private let keepAlive: SilentAudioKeepAlive
     private var cancellables = Set<AnyCancellable>()
 
     // MARK: - Published state
 
     @Published public var tunnel: TunnelState
+    @Published public var isUIVisible: Bool = false
     @Published public var gpsMode: GPSMode = .fixedPoint
     @Published public var masterEnabled: Bool = false
     @Published public var mapMode: MapMode = .none
@@ -110,11 +111,21 @@ public final class HiddenGPSViewModel: ObservableObject {
 
     // MARK: - Init
 
-    public init(provider: LocationSpoofProvider,
+    public init(provider: any LocationSpoofProvider,
                 keepAlive: SilentAudioKeepAlive) {
         self.provider = provider
         self.keepAlive = keepAlive
         self.tunnel = provider.state
+    }
+
+    // MARK: - Hidden UI visibility
+
+    public func showHiddenUI() {
+        isUIVisible = true
+    }
+
+    public func hideHiddenUI() {
+        isUIVisible = false
     }
 
     // MARK: - Pairing file handling
@@ -131,7 +142,10 @@ public final class HiddenGPSViewModel: ObservableObject {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
-            try FileManager.default.copyItem(at: url, to: dest, replacingIfDestinationExists: true)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: url, to: dest)
             try FileManager.default.setAttributes(
                 [.protectionKey: FileProtectionType.complete],
                 ofItemAtPath: dest.path)
@@ -155,6 +169,8 @@ public final class HiddenGPSViewModel: ObservableObject {
         connectionStatus = "Đang kiểm tra..."
         connectionError = nil
 
+        provider.loopbackIP = loopbackIP
+        provider.rppairingPort = rppairingPort
         let ok = await provider.connect()
         if ok {
             connectionStatus = "Đã kết nối"
@@ -186,6 +202,8 @@ public final class HiddenGPSViewModel: ObservableObject {
     /// Master ON/OFF switch for system-wide GPS spoofing.
     public func toggleMaster(_ enabled: Bool) async {
         if enabled {
+            provider.loopbackIP = loopbackIP
+            provider.rppairingPort = rppairingPort
             guard await provider.connect() else {
                 connectionError = diagnose(tunnel.errorMessage ?? "")
                 masterEnabled = false
@@ -252,7 +270,7 @@ public final class HiddenGPSViewModel: ObservableObject {
 
     public func randomizeWithinArea() {
         guard let center = randomCenter else { return }
-        let p = Self.randomPoint(inCircle: center, radiusMeters: randomRadius)
+        let p = Self.randomPoint(inCircle: center.coordinate, radiusMeters: randomRadius)
         fixedPoint = SpoofWaypoint(coordinate: p)
         if masterEnabled {
             Task {
@@ -329,19 +347,19 @@ public final class HiddenGPSViewModel: ObservableObject {
         routePaused = false
 
         interpolator.startPlayback { [weak self] point in
-            guard let self else { return }
-            self.routeCurrentPoint = point
-            self.routeProgress = interpolator.progress
+            Task { @MainActor in
+                guard let self else { return }
+                self.routeCurrentPoint = point
+                self.routeProgress = interpolator.progress
 
-            // Push each point to the tunnel
-            Task {
+                // Push each point to the tunnel
                 _ = await self.provider.setLocation(lat: point.coordinate.latitude,
                                                     lng: point.coordinate.longitude)
                 self.tunnel = self.provider.state
-            }
 
-            if point.remainingDistance <= 0 {
-                self.stopRoutePlayback()
+                if point.remainingDistance <= 0 {
+                    self.stopRoutePlayback()
+                }
             }
         }
     }

@@ -4,6 +4,8 @@ rust-bridge/Cargo.lock
 
 # Xcode
 *.xcodeproj
+ios-app/IdeviceFFI.xcframework/
+ios-app/Info.plist
 build/
 DerivedData/
 *.ipa

@@ -40,22 +40,3 @@ public struct ValueSelector: View {
         }
     }
 }
-
-/// Reusable labeled row for read-only values.
-public struct LabeledContent: View {
-    let label: String
-    let value: String
-
-    public init(_ label: String, value: String) {
-        self.label = label
-        self.value = value
-    }
-
-    public var body: some View {
-        HStack {
-            Text(label)
-            Spacer()
-            Text(value).foregroundColor(.secondary)
-        }
-    }
-}

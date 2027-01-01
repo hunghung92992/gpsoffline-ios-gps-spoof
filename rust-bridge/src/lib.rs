@@ -1,22 +1,13 @@
 // rust-bridge — High-level C ABI over idevice-ffi for system-wide GPS
 // location simulation via an RPPairing tunnel (WireGuard loopback 10.7.0.1).
 //
-// Signatures verified against jkcoxson/idevice v0.1.69 ffi/ sources:
-//   pairing_file::idevice_pairing_file_read / idevice_pairing_file_free
-//   provider::idevice_tcp_provider_new (consumes pairing file on success)
-//   core_device_proxy::{connect, get_server_rsd_port, create_tcp_adapter, free, adapter_free}
-//   rsd::{handshake_new, handshake_free}
-//   dvt::remote_server::{connect_rsd, free}
-//   dvt::location_simulation::{new, set, clear, free}
-//
-// idevice-ffi runs its own tokio runtime internally (run_sync), so this
-// bridge does NOT need a tokio dependency.
+// All signatures and ownership rules match ffi/src/*.rs and
+// ffi/examples/location_simulation.c from jkcoxson/idevice v0.1.69.
 
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
 
-use once_cell::sync::Lazy;
-
+use idevice_ffi::adapter::adapter_connect;
 use idevice_ffi::core_device_proxy::{
     adapter_free, core_device_proxy_connect, core_device_proxy_create_tcp_adapter,
     core_device_proxy_free, core_device_proxy_get_server_rsd_port, AdapterHandle,
@@ -29,18 +20,18 @@ use idevice_ffi::dvt::location_simulation::{
 use idevice_ffi::dvt::remote_server::{
     remote_server_connect_rsd, remote_server_free, RemoteServerHandle,
 };
-use idevice_ffi::errors::IdeviceFfiError;
-use idevice_ffi::pairing_file::{
-    idevice_pairing_file_free, idevice_pairing_file_read, IdevicePairingFile,
-};
 use idevice_ffi::provider::{
     idevice_provider_free, idevice_tcp_provider_new, IdeviceProviderHandle,
 };
 use idevice_ffi::rsd::{rsd_handshake_free, rsd_handshake_new, RsdHandshakeHandle};
-use idevice_ffi::ReadWriteOpaque;
+use idevice_ffi::{
+    idevice_error_free, idevice_pairing_file_free, idevice_pairing_file_read, IdeviceFfiError,
+    IdevicePairingFile, ReadWriteOpaque,
+};
+use once_cell::sync::Lazy;
 
 // ---------------------------------------------------------------------------
-// Last-error buffer
+// Last-error buffer (serialized from Swift; guarded by mutex)
 // ---------------------------------------------------------------------------
 static LAST_ERROR: Lazy<std::sync::Mutex<CString>> =
     Lazy::new(|| std::sync::Mutex::new(CString::new("no error").unwrap()));
@@ -50,7 +41,7 @@ fn set_error(msg: &str) {
     *LAST_ERROR.lock().unwrap() = ok;
 }
 
-/// Copy an IdeviceFfiError into LAST_ERROR, free it, return its code.
+/// Copy an FfiError from idevice-ffi into the last-error buffer and free it.
 unsafe fn take_ffi_error(err: *mut IdeviceFfiError) -> c_int {
     if err.is_null() {
         return 0;
@@ -63,8 +54,12 @@ unsafe fn take_ffi_error(err: *mut IdeviceFfiError) -> c_int {
         CStr::from_ptr(msg_ptr).to_string_lossy().into_owned()
     };
     set_error(&format!("error {}: {}", code, detail));
-    idevice_ffi::idevice_error_free(err);
-    code
+    idevice_error_free(err);
+    if code == 0 {
+        -1
+    } else {
+        code
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -82,11 +77,12 @@ struct SockAddrIn {
 // Tunnel opaque handle
 // ---------------------------------------------------------------------------
 pub struct RpTunnel {
-    sockaddr: SockAddrIn,
+    /// Platform-native sockaddr_in bytes (AF_INET), kept for reconnects
+    sockaddr: [u8; 16],
+    sockaddr_len: u32,
     host_label: CString,
     pairing_path: CString,
-    provider: *mut IdeviceProviderHandle,
-    core_device: *mut CoreDeviceProxyHandle,
+    rsd_port: u16,
     adapter: *mut AdapterHandle,
     handshake: *mut RsdHandshakeHandle,
     remote_server: *mut RemoteServerHandle,
@@ -94,7 +90,9 @@ pub struct RpTunnel {
 }
 
 impl RpTunnel {
-    unsafe fn drop_chain(&mut self) {
+    /// Tear down only the DVT/RSD simulation session (keeps the TCP adapter open).
+    unsafe fn drop_sim_session(&mut self) {
+        // Free in strict reverse dependency order: location_sim borrows remote_server.
         if !self.location_sim.is_null() {
             location_simulation_free(self.location_sim);
             self.location_sim = ptr::null_mut();
@@ -107,18 +105,58 @@ impl RpTunnel {
             rsd_handshake_free(self.handshake);
             self.handshake = ptr::null_mut();
         }
+    }
+
+    /// Tear down everything including the underlying TCP adapter.
+    unsafe fn drop_chain(&mut self) {
+        self.drop_sim_session();
         if !self.adapter.is_null() {
             adapter_free(self.adapter);
             self.adapter = ptr::null_mut();
         }
-        if !self.core_device.is_null() {
-            core_device_proxy_free(self.core_device);
-            self.core_device = ptr::null_mut();
+        self.rsd_port = 0;
+    }
+
+    /// Open RSD handshake -> RemoteServer -> LocationSimulation on the existing adapter.
+    unsafe fn ensure_sim_session(&mut self) -> c_int {
+        if !self.location_sim.is_null() {
+            return 0;
         }
-        if !self.provider.is_null() {
-            idevice_provider_free(self.provider);
-            self.provider = ptr::null_mut();
+        self.drop_sim_session();
+
+        // 1) Connect stream to RSD port on the software TCP tunnel adapter
+        let mut stream: *mut ReadWriteOpaque = ptr::null_mut();
+        let err = adapter_connect(self.adapter, self.rsd_port, &mut stream);
+        if !err.is_null() {
+            return take_ffi_error(err);
         }
+
+        // 2) RSD handshake (note: rsd_handshake_new consumes `stream` via Box::from_raw)
+        let mut handshake: *mut RsdHandshakeHandle = ptr::null_mut();
+        let err = rsd_handshake_new(stream, &mut handshake);
+        if !err.is_null() {
+            return take_ffi_error(err);
+        }
+        self.handshake = handshake;
+
+        // 3) RemoteServer (DVT) over RSD
+        let mut remote_server: *mut RemoteServerHandle = ptr::null_mut();
+        let err = remote_server_connect_rsd(self.adapter, handshake, &mut remote_server);
+        if !err.is_null() {
+            self.drop_sim_session();
+            return take_ffi_error(err);
+        }
+        self.remote_server = remote_server;
+
+        // 4) LocationSimulation client (borrows remote_server)
+        let mut loc: *mut LocationSimulationHandle<'static> = ptr::null_mut();
+        let err = location_simulation_new(remote_server, &mut loc);
+        if !err.is_null() {
+            self.drop_sim_session();
+            return take_ffi_error(err);
+        }
+        self.location_sim = loc;
+        0
     }
 }
 
@@ -138,8 +176,7 @@ pub extern "C" fn rb_tunnel_new() -> *mut RpTunnel {
         },
         host_label: CString::new("SwiftGPS").unwrap(),
         pairing_path: CString::new("").unwrap(),
-        provider: ptr::null_mut(),
-        core_device: ptr::null_mut(),
+        rsd_port: 0,
         adapter: ptr::null_mut(),
         handshake: ptr::null_mut(),
         remote_server: ptr::null_mut(),
@@ -187,14 +224,43 @@ pub unsafe extern "C" fn rb_tunnel_configure(
         }
     };
 
-    let t = &mut *tunnel;
-    t.sockaddr = SockAddrIn {
-        sin_family: 2, // AF_INET
-        sin_port: port.to_be(),
-        sin_addr: v4.octets(),
-        sin_zero: [0; 8],
-    };
-    t.pairing_path = match CString::new(path_str) {
+    // Build platform-correct sockaddr_in:
+    // Darwin/BSD (iOS/macOS): sin_len(u8) + sin_family(u8) + sin_port(BE) + sin_addr(BE) + zero
+    // Linux/Windows:          sin_family(u16 NE)           + sin_port(BE) + sin_addr(BE) + zero
+    let mut sa = [0u8; 16];
+    #[cfg(any(
+        target_os = "ios",
+        target_os = "macos",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        sa[0] = 16; // sin_len = sizeof(struct sockaddr_in)
+        sa[1] = 2; // AF_INET
+    }
+    #[cfg(not(any(
+        target_os = "ios",
+        target_os = "macos",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    )))]
+    {
+        sa[0..2].copy_from_slice(&2u16.to_ne_bytes()); // AF_INET
+    }
+    sa[2..4].copy_from_slice(&port.to_be_bytes());
+    sa[4..8].copy_from_slice(&v4.octets());
+
+    (*tunnel).sockaddr = sa;
+    (*tunnel).sockaddr_len = 16;
+    (*tunnel).pairing_path = match CString::new(path_str) {
         Ok(p) => p,
         Err(_) => {
             set_error("pairing path contains interior NUL");
@@ -204,8 +270,8 @@ pub unsafe extern "C" fn rb_tunnel_configure(
     0
 }
 
-/// Open the tunnel: read pairing file, TCP provider, CoreDeviceProxy connect.
-/// Returns 0 on success, negative on error.
+/// Open the RPPairing tunnel:
+/// pairing file read -> TCP provider -> CoreDeviceProxy -> RSD port -> software TCP adapter.
 ///
 /// # Safety
 /// `tunnel` must have been configured via rb_tunnel_configure.
@@ -225,33 +291,48 @@ pub unsafe extern "C" fn rb_tunnel_open(tunnel: *mut RpTunnel) -> c_int {
         return take_ffi_error(err);
     }
 
-    // 2) TCP provider toward device RPPairing port (over WireGuard loopback).
-    //    NOTE: consumes the pairing file on success — do not free it again.
+    // 2) TCP provider toward device over WireGuard loopback.
+    // NOTE: idevice_tcp_provider_new consumes `pairing` on success; only free on error.
     let mut provider: *mut IdeviceProviderHandle = ptr::null_mut();
     let err = idevice_tcp_provider_new(
-        &t.sockaddr as *const SockAddrIn as *const idevice_ffi::util::idevice_sockaddr,
+        t.sockaddr.as_ptr() as *const _,
         pairing,
         t.host_label.as_ptr(),
         &mut provider,
     );
+    if !err.is_null() {
+        idevice_pairing_file_free(pairing);
+        return take_ffi_error(err);
+    }
+
+    // 3) CoreDeviceProxy connect (provider is no longer needed afterwards)
+    let mut core_device: *mut CoreDeviceProxyHandle = ptr::null_mut();
+    let err = core_device_proxy_connect(provider, &mut core_device);
+    idevice_provider_free(provider);
     if !err.is_null() {
         // provider creation failed: pairing file was NOT consumed — free it
         idevice_pairing_file_free(pairing);
         let rc = take_ffi_error(err);
         return rc;
     }
-    t.provider = provider;
 
-    // 3) CoreDeviceProxy connect (exercises pairing verification)
-    let mut core_device: *mut CoreDeviceProxyHandle = ptr::null_mut();
-    let err = core_device_proxy_connect(t.provider, &mut core_device);
+    // 4) Query RSD port BEFORE consuming core_device to build the TCP adapter
+    let mut rsd_port: u16 = 0;
+    let err = core_device_proxy_get_server_rsd_port(core_device, &mut rsd_port);
     if !err.is_null() {
-        let rc = take_ffi_error(err);
-        idevice_provider_free(t.provider);
-        t.provider = ptr::null_mut();
-        return rc;
+        core_device_proxy_free(core_device);
+        return take_ffi_error(err);
     }
-    t.core_device = core_device;
+
+    // 5) Create software TCP tunnel adapter (consumes `core_device` on both ok and err)
+    let mut adapter: *mut AdapterHandle = ptr::null_mut();
+    let err = core_device_proxy_create_tcp_adapter(core_device, &mut adapter);
+    if !err.is_null() {
+        return take_ffi_error(err);
+    }
+
+    t.adapter = adapter;
+    t.rsd_port = rsd_port;
 
     set_error("tunnel open");
     0
@@ -264,7 +345,7 @@ pub unsafe extern "C" fn rb_tunnel_check(tunnel: *const RpTunnel) -> c_int {
         return -1;
     }
     let t = &*tunnel;
-    if t.provider.is_null() || t.core_device.is_null() {
+    if t.adapter.is_null() {
         return 0;
     }
     1
@@ -286,9 +367,9 @@ pub unsafe extern "C" fn rb_tunnel_disconnect(tunnel: *mut RpTunnel) -> c_int {
 // Location simulation
 // ---------------------------------------------------------------------------
 
-/// Establish (or re-establish) the RSD session and push (lat, lng).
-/// Each call builds a fresh adapter stream + RemoteServer, since DVT
-/// RemoteServer consumes the socket. Safe at 1 Hz.
+/// Push (lat, lng) system-wide via DVT LocationSimulation.
+/// Keeps the DVT session open across 1 Hz ticks (required by iOS to hold
+/// simulated location) and transparently re-establishes if a write fails.
 ///
 /// # Safety
 /// `tunnel` must be opened via rb_tunnel_open.
@@ -299,86 +380,36 @@ pub unsafe extern "C" fn rb_location_set(tunnel: *mut RpTunnel, lat: f64, lng: f
         return -1;
     }
     let t = &mut *tunnel;
-    if t.provider.is_null() || t.core_device.is_null() {
+    if t.adapter.is_null() {
         set_error("rb_location_set: tunnel not open (call rb_tunnel_open first)");
         return -2;
     }
 
-    // Release previous session
-    if !t.location_sim.is_null() {
-        location_simulation_free(t.location_sim);
-        t.location_sim = ptr::null_mut();
-    }
-    if !t.remote_server.is_null() {
-        remote_server_free(t.remote_server);
-        t.remote_server = ptr::null_mut();
-    }
-    if !t.handshake.is_null() {
-        rsd_handshake_free(t.handshake);
-        t.handshake = ptr::null_mut();
-    }
-    if !t.adapter.is_null() {
-        adapter_free(t.adapter);
-        t.adapter = ptr::null_mut();
+    let rc = t.ensure_sim_session();
+    if rc != 0 {
+        return rc;
     }
 
-    // 1) Fresh TCP adapter over the CoreDeviceProxy tunnel
-    let mut adapter: *mut AdapterHandle = ptr::null_mut();
-    let err = core_device_proxy_create_tcp_adapter(t.core_device, &mut adapter);
+    let err = location_simulation_set(t.location_sim, lat, lng);
     if !err.is_null() {
-        return take_ffi_error(err);
-    }
-    t.adapter = adapter;
-
-    // 2) RSD port
-    let mut rsd_port: u16 = 0;
-    let err = core_device_proxy_get_server_rsd_port(t.core_device, &mut rsd_port);
-    if !err.is_null() {
-        return take_ffi_error(err);
-    }
-
-    // 3) Connect stream to RSD port
-    let mut stream: *mut ReadWriteOpaque = ptr::null_mut();
-    let err = idevice_ffi::adapter::adapter_connect(adapter, rsd_port, &mut stream);
-    if !err.is_null() {
-        return take_ffi_error(err);
-    }
-
-    // 4) RSD handshake (consumes the stream)
-    let mut handshake: *mut RsdHandshakeHandle = ptr::null_mut();
-    let err = rsd_handshake_new(stream, &mut handshake);
-    if !err.is_null() {
-        return take_ffi_error(err);
-    }
-    t.handshake = handshake;
-
-    // 5) RemoteServer (DVT) over RSD
-    let mut remote_server: *mut RemoteServerHandle = ptr::null_mut();
-    let err = remote_server_connect_rsd(adapter, handshake, &mut remote_server);
-    if !err.is_null() {
-        return take_ffi_error(err);
-    }
-    t.remote_server = remote_server;
-
-    // 6) LocationSimulation client
-    let mut loc: *mut LocationSimulationHandle<'static> = ptr::null_mut();
-    let err = location_simulation_new(remote_server, &mut loc);
-    if !err.is_null() {
-        return take_ffi_error(err);
-    }
-    t.location_sim = loc;
-
-    // 7) Push coordinates
-    let err = location_simulation_set(loc, lat, lng);
-    if !err.is_null() {
-        return take_ffi_error(err);
+        // Retry once with a fresh DVT/RSD session on the same adapter
+        idevice_error_free(err);
+        t.drop_sim_session();
+        let rc = t.ensure_sim_session();
+        if rc != 0 {
+            return rc;
+        }
+        let err2 = location_simulation_set(t.location_sim, lat, lng);
+        if !err2.is_null() {
+            return take_ffi_error(err2);
+        }
     }
 
     set_error("ok");
     0
 }
 
-/// Send clear_location (restore real GPS). Keeps provider/core_device alive.
+/// Send clear_location (restore real GPS). Keeps the adapter alive for reuse.
 ///
 /// # Safety
 /// `tunnel` must be opened and have an active simulation session.
@@ -395,19 +426,12 @@ pub unsafe extern "C" fn rb_location_clear(tunnel: *mut RpTunnel) -> c_int {
     }
     let err = location_simulation_clear(t.location_sim);
     if !err.is_null() {
-        return take_ffi_error(err);
+        let rc = take_ffi_error(err);
+        t.drop_sim_session();
+        return rc;
     }
 
-    // Tear down session; keep provider/core_device for reuse
-    location_simulation_free(t.location_sim);
-    t.location_sim = ptr::null_mut();
-    remote_server_free(t.remote_server);
-    t.remote_server = ptr::null_mut();
-    rsd_handshake_free(t.handshake);
-    t.handshake = ptr::null_mut();
-    adapter_free(t.adapter);
-    t.adapter = ptr::null_mut();
-
+    t.drop_sim_session();
     set_error("ok");
     0
 }
