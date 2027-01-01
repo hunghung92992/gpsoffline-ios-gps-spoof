@@ -9,8 +9,19 @@ crate-type = ["staticlib"]
 
 [dependencies]
 # Pin exact repo version for reproducible CI builds.
-# idevice-ffi runs its own tokio runtime internally (run_sync), so no async deps needed here.
-idevice-ffi = { git = "https://github.com/jkcoxson/idevice", rev = "v0.1.69" }
+# idevice-ffi runs its own tokio runtime internally (run_sync), so no async deps here.
+# Crypto backend: ring (aws-lc-sys fails to link on aarch64-apple-ios:
+# undefined __chekstdarwin / montgomery symbols, see CI run 53163140198).
+idevice-ffi = { git = "https://github.com/jkcoxson/idevice", rev = "v0.1.69",
+                default-features = false, features = [
+                  "ring",
+                  "tcp",
+                  "core_device_proxy",
+                  "tunnel_tcp_stack",
+                  "rsd",
+                  "dvt",
+                  "location_simulation",
+                ] }
 once_cell = "1.21"
 
 [profile.release]

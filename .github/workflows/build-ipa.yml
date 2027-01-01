@@ -114,6 +114,20 @@ jobs:
           zip -r -y GPSOffline.ipa Payload
           ls -la GPSOffline.ipa
 
+      # -- Dump failure logs publicly (no admin needed to read summaries) ----
+      - name: Dump build log on failure
+        if: failure()
+        run: |
+          echo "### Build log (tail) " >> $GITHUB_STEP_SUMMARY
+          echo '\`\`\`' >> $GITHUB_STEP_SUMMARY
+          LOG=$(find ios-app/build/Logs -name "*.xcactivitylog" 2>/dev/null | head -1 || true)
+          if [ -n "$LOG" ]; then
+            gunzip -c "$LOG" 2>/dev/null | strings | grep -iE "error:" | head -50 >> $GITHUB_STEP_SUMMARY || echo "(no errors parsed)" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "(no xcode log found)" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo '\`\`\`' >> $GITHUB_STEP_SUMMARY
+
       # -- Phase 6: Upload artifact ------------------------------------------
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4

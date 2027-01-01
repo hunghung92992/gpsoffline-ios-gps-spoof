@@ -1,222 +1,186 @@
-// RemotePairingTunnelProvider.swift — Real implementation using IdeviceFFI.xcframework
-// Uses C ABI wrapper over jkcoxson/idevice LocationSimulation service.
+// RemotePairingTunnelProvider.swift — Real implementation using the Rust bridge.
+// Calls the C ABI (rb_tunnel_*, rb_location_*) linked statically from
+// librust_bridge.a + libidevice_ffi.a. All FFI calls run on a dedicated
+// serial queue because idevice-ffi handles are NOT thread-safe.
 
 import Foundation
 import CoreLocation
-import Combine
-import ObjectiveC
 
-// MARK: - FFI Declarations
+// MARK: - FFI declarations (linked from librust_bridge.a)
 
-/// Opaque pointer returned by rb_tunnel_new
-private typealias RpTunnelPtr = UnsafeMutableRawPointer
+@_silgen_name("rb_tunnel_new")
+func _rb_tunnel_new() -> OpaquePointer?
 
-private final class FFI {
-    static let shared = FFI()
+@_silgen_name("rb_tunnel_configure")
+func _rb_tunnel_configure(_ t: OpaquePointer?, _ ip: UnsafePointer<CChar>?, _ port: UInt16, _ path: UnsafePointer<CChar>?) -> Int32
 
-    private init() {
-        // Load the framework at runtime if embedded in app bundle
-        // If linked statically, functions are available directly.
-    }
+@_silgen_name("rb_tunnel_open")
+func _rb_tunnel_open(_ t: OpaquePointer?) -> Int32
 
-    static func rb_tunnel_new() -> RpTunnelPtr? {
-        let fn = dlsym(RTLD_DEFAULT, "rb_tunnel_new")!.assumingMemoryBound(to: (@convention(c) () -> UnsafeMutableRawPointer?).self)
-        return fn()
-    }
+@_silgen_name("rb_tunnel_check")
+func _rb_tunnel_check(_ t: OpaquePointer?) -> Int32
 
-    static func rb_tunnel_free(_ t: RpTunnelPtr?) -> Int32 {
-        guard let t = t else { return 0 }
-        let fn = dlsym(RTLD_DEFAULT, "rb_tunnel_free")!.assumingMemoryBound(to: (@convention(c) (UnsafeMutableRawPointer?) -> Int32).self)
-        return fn(t)
-    }
+@_silgen_name("rb_tunnel_disconnect")
+func _rb_tunnel_disconnect(_ t: OpaquePointer?) -> Int32
 
-    static func rb_tunnel_configure(_ tunnel: RpTunnelPtr?, ip: String, port: UInt16, pairingPath: String) -> Int32 {
-        guard let tunnel = tunnel else { return -1 }
-        let fn = dlsym(RTLD_DEFAULT, "rb_tunnel_configure")!.assumingMemoryBound(
-            to: (@convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>, UInt16, UnsafePointer<CChar>) -> Int32).self
-        )
-        let ip_c = strdup(ip)!.assumingMemoryBound(to: CChar.self)
-        let path_c = strdup(pairingPath)!.assumingMemoryBound(to: CChar.self)
-        let result = fn(tunnel, ip_c, port, path_c)
-        free(ip_c)
-        free(path_c)
-        return result
-    }
+@_silgen_name("rb_location_set")
+func _rb_location_set(_ t: OpaquePointer?, _ lat: Double, _ lng: Double) -> Int32
 
-    static func rb_tunnel_open(_ tunnel: RpTunnelPtr?) -> Int32 {
-        guard let t = tunnel else { return -1 }
-        let fn = dlsym(RTLD_DEFAULT, "rb_tunnel_open")!.assumingMemoryBound(
-            to: (@convention(c) (UnsafeMutableRawPointer?) -> Int32).self
-        )
-        return fn(t)
-    }
+@_silgen_name("rb_location_clear")
+func _rb_location_clear(_ t: OpaquePointer?) -> Int32
 
-    static func rb_tunnel_check(_ tunnel: RpTunnelPtr?) -> Int32 {
-        guard let t = tunnel else { return -1 }
-        let fn = dlsym(RTLD_DEFAULT, "rb_tunnel_check")!.assumingMemoryBound(
-            to: (@convention(c) (UnsafeMutableRawPointer?) -> Int32).self
-        )
-        return fn(t)
-    }
+@_silgen_name("rb_last_error")
+func _rb_last_error() -> UnsafePointer<CChar>?
 
-    static func rb_tunnel_disconnect(_ tunnel: RpTunnelPtr?) -> Int32 {
-        guard let t = tunnel else { return -1 }
-        let fn = dlsym(RTLD_DEFAULT, "rb_tunnel_disconnect")!.assumingMemoryBound(
-            to: (@convention(c) (UnsafeMutableRawPointer?) -> Int32).self
-        )
-        return fn(t)
-    }
-
-    static func rb_location_set(_ tunnel: RpTunnelPtr?, lat: Double, lng: Double) -> Int32 {
-        guard let t = tunnel else { return -1 }
-        let fn = dlsym(RTLD_DEFAULT, "rb_location_set")!.assumingMemoryBound(
-            to: (@convention(c) (UnsafeMutableRawPointer?, Double, Double) -> Int32).self
-        )
-        return fn(t, lat, lng)
-    }
-
-    static func rb_location_clear(_ tunnel: RpTunnelPtr?) -> Int32 {
-        guard let t = tunnel else { return -1 }
-        let fn = dlsym(RTLD_DEFAULT, "rb_location_clear")!.assumingMemoryBound(
-            to: (@convention(c) (UnsafeMutableRawPointer?) -> Int32).self
-        )
-        return fn(t)
-    }
-
-    static func rb_last_error() -> String {
-        let fn = dlsym(RTLD_DEFAULT, "rb_last_error")!.assumingMemoryBound(
-            to: (@convention(c) () -> UnsafePointer<CChar>).self
-        )
-        return String(cString: fn())
-    }
+private func lastError() -> String {
+    guard let p = _rb_last_error() else { return "unknown" }
+    return String(cString: p)
 }
 
-// MARK: - RemotePairingTunnelProvider
+// MARK: - Provider
 
-/// Real implementation of LocationSpoofProvider using the IdeviceFFI.xcframework
-/// (RPPairing tunnel over WireGuard loopback → LocationSimulation service).
 public final class RemotePairingTunnelProvider: ObservableObject, LocationSpoofProvider {
 
-    // MARK: - Public ObservableState
-
-    @Published public private(set) var state: TunnelState = .init()
-    public var playbackSpeed: Double = 35.0 { didSet { _speedSubject.send(playbackSpeed) } }
+    @Published public var state = TunnelState()
+    public var playbackSpeed: Double?
     public var loopbackIP: String = "10.7.0.1"
     public var rppairingPort: UInt16 = 49152
 
-    // MARK: - Private
-
-    private var tunnel: RpTunnelPtr?
-    private let pairingPathSubject = CurrentValueSubject<String?, Never>(nil)
-    private let _speedSubject = CurrentValueSubject<Double, Never>(35.0)
-
-    private var timer: Timer?
-    private var currentRoute: [SpoofWaypoint]?
-    private var routeIndex = 0
-    private var routeStart: Date?
-    private var lastCoord: CLLocationCoordinate2D?
+    /// Serial queue: idevice-ffi handles are not thread-safe.
+    private let ffiQueue = DispatchQueue(label: "idevice.ffi.serial")
+    private var tunnel: OpaquePointer?
+    private var pairingPath: String?
 
     public init() {}
 
-    // MARK: - LocationSpoofProvider
+    // MARK: LocationSpoofProvider
 
     public func loadPairingFile(at url: URL) async -> Bool {
         let path = url.path
-        pairingPathSubject.send(path)
-        return FileManager.default.fileExists(atPath: path)
+        let exists = FileManager.default.fileExists(atPath: path)
+        if exists {
+            ffiQueue.sync { pairingPath = path }
+        }
+        return exists
     }
 
     public func connect() async -> Bool {
-        guard tunnel == nil else { return state.isConnected }
+        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            ffiQueue.async { [self] in
+                // Fresh tunnel each connect attempt
+                if tunnel != nil {
+                    _ = _rb_tunnel_disconnect(tunnel)
+                    tunnel = nil
+                }
 
-        // Create tunnel object
-        guard let ptr = FFI.rb_tunnel_new() else {
-            state.errorMessage = "Failed to allocate tunnel"
-            return false
-        }
-        tunnel = ptr
+                guard let path = pairingPath, !path.isEmpty else {
+                    DispatchQueue.main.async {
+                        self.state.errorMessage = "Chưa nạp tệp ghim đôi (.plist)"
+                    }
+                    cont.resume(returning: false)
+                    return
+                }
 
-        // Configure
-        guard let pairingPath = pairingPathSubject.value, !pairingPath.isEmpty else {
-            state.errorMessage = "Pairing file not set"
-            return false
-        }
-        let cfg = FFI.rb_tunnel_configure(ptr, ip: loopbackIP, port: rppairingPort, pairingPath: pairingPath)
-        guard cfg == 0 else {
-            state.errorMessage = "Configure failed: \(FFI.rb_last_error())"
-            return false
-        }
+                guard let t = _rb_tunnel_new() else {
+                    DispatchQueue.main.async {
+                        self.state.errorMessage = "Không cấp phát được tunnel"
+                    }
+                    cont.resume(returning: false)
+                    return
+                }
+                tunnel = t
 
-        // Open tunnel
-        let result = FFI.rb_tunnel_open(tunnel)
-        guard result == 0 else {
-            state.errorMessage = "Open tunnel failed: \(FFI.rb_last_error())"
-            return false
-        }
+                let cfg = path.withCString { cPath in
+                    loopbackIP.withCString { cIP in
+                        _rb_tunnel_configure(t, cIP, rppairingPort, cPath)
+                    }
+                }
+                guard cfg == 0 else {
+                    DispatchQueue.main.async {
+                        self.state.errorMessage = "Cấu hình lỗi: \(lastError())"
+                    }
+                    cont.resume(returning: false)
+                    return
+                }
 
-        state.isConnected = true
-        state.errorMessage = nil
-        return true
+                let rc = _rb_tunnel_open(t)
+                if rc != 0 {
+                    DispatchQueue.main.async {
+                        self.state.errorMessage = "Mở đường hầm lỗi: \(lastError())"
+                    }
+                    cont.resume(returning: false)
+                    return
+                }
+
+                let connected = _rb_tunnel_check(t) == 1
+                DispatchQueue.main.async {
+                    self.state.isConnected = connected
+                    self.state.lastUpdate = Date()
+                }
+                cont.resume(returning: connected)
+            }
+        }
     }
 
     public func disconnect() {
-        guard let t = tunnel else { return }
-
-        // Clear location first (restore real GPS)
-        FFI.rb_location_clear(t)
-
-        // Disconnect tunnel
-        FFI.rb_tunnel_disconnect(t)
-        tunnel = nil
-        state = .init()
-        timer?.invalidate()
-        timer = nil
-        currentRoute = nil
+        ffiQueue.async { [self] in
+            if let t = tunnel {
+                _ = _rb_tunnel_disconnect(t)
+                tunnel = nil
+            }
+            DispatchQueue.main.async {
+                self.state = TunnelState()
+            }
+        }
     }
 
     public func setLocation(lat: Double, lng: Double) async -> LocationSpoofResult {
-        guard let t = tunnel else {
-            return .notConnected
-        }
-        let rc = FFI.rb_location_set(t, lat: lat, lng: lng)
-        if rc == 0 {
-            state.currentLat = lat
-            state.currentLng = lng
-            state.lastUpdate = Date()
-            state.isConnected = true
-            return .success(lat: lat, lng: lng, speed: 0, course: 0)
-        } else {
-            let err = FFI.rb_last_error()
-            return .error(err)
+        await withCheckedContinuation { (cont: CheckedContinuation<LocationSpoofResult, Never>) in
+            ffiQueue.async { [self] in
+                guard let t = tunnel else {
+                    cont.resume(returning: .notConnected)
+                    return
+                }
+                let rc = _rb_location_set(t, lat, lng)
+                if rc == 0 {
+                    DispatchQueue.main.async {
+                        self.state.currentLat = lat
+                        self.state.currentLng = lng
+                        self.state.lastUpdate = Date()
+                        self.state.isConnected = true
+                    }
+                    cont.resume(returning: .success(lat: lat, lng: lng, speed: 0, course: 0))
+                } else {
+                    let err = lastError()
+                    DispatchQueue.main.async {
+                        self.state.errorMessage = err
+                    }
+                    cont.resume(returning: .error(err))
+                }
+            }
         }
     }
 
     public func clearLocation() async -> LocationSpoofResult {
-        guard let t = tunnel else { return .notConnected }
-        let rc = FFI.rb_location_clear(t)
-        if rc == 0 {
-            state.isConnected = true // tunnel stays open for reuse
-            return .success(lat: state.currentLat, lng: state.currentLng, speed: 0, course: 0)
-        } else {
-            return .error(FFI.rb_last_error())
+        await withCheckedContinuation { (cont: CheckedContinuation<LocationSpoofResult, Never>) in
+            ffiQueue.async { [self] in
+                guard let t = tunnel else {
+                    cont.resume(returning: .notConnected)
+                    return
+                }
+                let rc = _rb_location_clear(t)
+                if rc == 0 {
+                    cont.resume(returning: .success(lat: 0, lng: 0, speed: 0, course: 0))
+                } else {
+                    cont.resume(returning: .error(lastError()))
+                }
+            }
         }
     }
 
     public func isConnected() -> Bool {
-        var c = false
-        if let t = tunnel {
-            c = FFI.rb_tunnel_check(t) == 1
+        ffiQueue.sync {
+            tunnel != nil && _rb_tunnel_check(tunnel) == 1
         }
-        state.isConnected = c
-        return c
     }
-}
-
-// MARK: - Helper Extension for C String duplication
-
-fileprivate func strdup(_ s: String) -> UnsafeMutablePointer<CChar>? {
-    let cString = s.cStringUsingEncoding(.utf8)!
-    let ptr = malloc(cString.count)!.assumingMemoryBound(to: CChar.self)
-    memcpy(ptr, cString, cString.count)
-    return ptr
 }
