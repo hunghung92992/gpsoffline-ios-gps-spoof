@@ -63,17 +63,6 @@ unsafe fn take_ffi_error(err: *mut IdeviceFfiError) -> c_int {
 }
 
 // ---------------------------------------------------------------------------
-// sockaddr_in (AF_INET) built by hand — idevice_sockaddr is an opaque type.
-// ---------------------------------------------------------------------------
-#[repr(C)]
-struct SockAddrIn {
-    sin_family: u16,   // AF_INET = 2
-    sin_port: u16,     // network byte order
-    sin_addr: [u8; 4], // network byte order
-    sin_zero: [u8; 8],
-}
-
-// ---------------------------------------------------------------------------
 // Tunnel opaque handle
 // ---------------------------------------------------------------------------
 pub struct RpTunnel {
@@ -168,12 +157,8 @@ impl RpTunnel {
 #[no_mangle]
 pub extern "C" fn rb_tunnel_new() -> *mut RpTunnel {
     let t = Box::new(RpTunnel {
-        sockaddr: SockAddrIn {
-            sin_family: 0,
-            sin_port: 0,
-            sin_addr: [0; 4],
-            sin_zero: [0; 8],
-        },
+        sockaddr: [0; 16],
+        sockaddr_len: 0,
         host_label: CString::new("SwiftGPS").unwrap(),
         pairing_path: CString::new("").unwrap(),
         rsd_port: 0,
@@ -310,10 +295,7 @@ pub unsafe extern "C" fn rb_tunnel_open(tunnel: *mut RpTunnel) -> c_int {
     let err = core_device_proxy_connect(provider, &mut core_device);
     idevice_provider_free(provider);
     if !err.is_null() {
-        // provider creation failed: pairing file was NOT consumed — free it
-        idevice_pairing_file_free(pairing);
-        let rc = take_ffi_error(err);
-        return rc;
+        return take_ffi_error(err);
     }
 
     // 4) Query RSD port BEFORE consuming core_device to build the TCP adapter
