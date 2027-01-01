@@ -5,6 +5,7 @@
 
 import Foundation
 import CoreLocation
+import Combine
 
 // MARK: - FFI declarations (linked from librust_bridge.a)
 

@@ -259,8 +259,7 @@ public struct HiddenGPSScreen: View {
                 .padding(.horizontal)
 
             if let rc = vm.randomCenter {
-                Text("Tâm: \(String(format: "%.5f, %.5f",
-                                  rc.coordinate.latitude, rc.coordinate.longitude))")
+                Text(String(format: "Tâm: %.5f, %.5f", rc.coordinate.latitude, rc.coordinate.longitude))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

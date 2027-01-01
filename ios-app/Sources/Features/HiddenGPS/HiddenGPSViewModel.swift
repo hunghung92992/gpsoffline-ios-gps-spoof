@@ -7,6 +7,7 @@ import CoreLocation
 import MapKit
 import Combine
 import SwiftData
+import SwiftUI
 
 /// Working route being edited on the map (not yet saved).
 public struct RouteDraft: Identifiable {

@@ -108,7 +108,8 @@ public struct GPSMapView: UIViewRepresentable {
             // Route waypoints as pins labeled A, B, C... X
             let count = vm.routeDraft.waypoints.count
             for (i, wp) in vm.routeDraft.waypoints.enumerated() {
-                let label = i == 0 ? "A" : (i == count - 1 ? "X" : String(UnicodeScalar(65 + i) ?? "B"))
+                let mid = UnicodeScalar(65 + i).map { String(Character($0)) } ?? "B"
+                let label = i == 0 ? "A" : (i == count - 1 ? "X" : mid)
                 map.addAnnotation(PinAnnotation(for: wp.coordinate, title: label))
             }
 

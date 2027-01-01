@@ -118,6 +118,20 @@ jobs:
       - name: Dump build log on failure
         if: failure()
         run: |
+          emit_annotations() {
+            local title="$1"
+            local log="$2"
+            local pattern="$3"
+            local lines
+            if grep -qE "$pattern" "$log"; then
+              lines=$(grep -E "$pattern" "$log" | head -10)
+            else
+              lines=$(tail -n 10 "$log")
+            fi
+            while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=$title::$line"
+            done <<< "$lines"
+          }
           {
             echo "### Failure Diagnostics"
             if [ -f rust-bridge/rust-build.log ]; then
@@ -133,14 +147,19 @@ jobs:
             if [ -f ios-app/build/xcodebuild.log ]; then
               echo "#### Xcode build errors"
               echo '```'
-              if grep -qE "(error:|ld:|Undefined symbols)" ios-app/build/xcodebuild.log; then
-                grep -nE "(error:|ld:|Undefined symbols)" ios-app/build/xcodebuild.log | head -80
+              if grep -qE "(error:|ld:|Undefined symbols|BUILD FAILED)" ios-app/build/xcodebuild.log; then
+                grep -nE "(error:|ld:|Undefined symbols|BUILD FAILED)" ios-app/build/xcodebuild.log | head -80
               else
                 tail -n 100 ios-app/build/xcodebuild.log
               fi
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f ios-app/build/xcodebuild.log ]; then
+            emit_annotations "Xcode build" ios-app/build/xcodebuild.log "(error:|ld:|Undefined symbols|BUILD FAILED)"
+          elif [ -f rust-bridge/rust-build.log ]; then
+            emit_annotations "Rust build" rust-bridge/rust-build.log "^error(\[|:)"
+          fi
 
       # -- Phase 6: Upload artifact -----------------------------------------
       - name: Upload IPA artifact

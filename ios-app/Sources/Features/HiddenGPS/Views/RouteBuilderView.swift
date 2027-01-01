@@ -30,7 +30,7 @@ public struct RouteBuilderView: View {
                 List {
                     ForEach(Array(vm.routeDraft.waypoints.enumerated()), id: \.offset) { idx, wp in
                         HStack {
-                            Text(idx == 0 ? "A" : idx == vm.routeDraft.waypoints.count - 1 ? "X" : String(UnicodeScalar(65 + idx) ?? "B"))
+                            Text(idx == 0 ? "A" : idx == vm.routeDraft.waypoints.count - 1 ? "X" : (UnicodeScalar(65 + idx).map { String(Character($0)) } ?? "B"))
                             Circle().fill().frame(width: 8, height: 8)
                             Text(wp.coordinate.latitude.formatted(.number.precision(.fractionLength(3))) + ", "
                                  + wp.coordinate.longitude.formatted(.number.precision(.fractionLength(3))))
