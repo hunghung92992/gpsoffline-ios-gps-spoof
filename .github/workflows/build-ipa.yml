@@ -47,9 +47,9 @@ jobs:
           set -euo pipefail
           LIB="rust-bridge/target/${{ env.RUST_TARGET }}/release/librust_bridge.a"
           ls -lh "$LIB"
-          SYMS=$(nm -gU "$LIB" 2>/dev/null || true)
-          echo "$SYMS" | grep -E " _rb_(tunnel|location|last_error)"
-          echo "$SYMS" | grep -q " _rb_tunnel_new"
+          nm -gU "$LIB" > /tmp/rust_syms.txt 2>/dev/null || true
+          grep -E " _rb_(tunnel|location|last_error)" /tmp/rust_syms.txt
+          grep -q " _rb_tunnel_new" /tmp/rust_syms.txt
 
       # -- Phase 3: Assemble IdeviceFFI.xcframework -------------------------
       - name: Assemble xcframework
@@ -157,7 +157,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ -f ios-app/build/xcodebuild.log ]; then
             emit_annotations "Xcode build" ios-app/build/xcodebuild.log "(error:|ld:|Undefined symbols|BUILD FAILED)"
-          elif [ -f rust-bridge/rust-build.log ]; then
+          elif [ -f rust-bridge/rust-build.log ] && grep -qE "^error(\[|:)" rust-bridge/rust-build.log; then
             emit_annotations "Rust build" rust-bridge/rust-build.log "^error(\[|:)"
           fi
 
