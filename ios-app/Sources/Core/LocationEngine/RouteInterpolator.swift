@@ -217,7 +217,7 @@ public final class RouteInterpolator {
         isPlaying = true
 
         let fire = startTime ?? Date()
-        let timer = Timer(fireAt: fire, interval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer(fire: fire, interval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.isPlaying else { return }
             let pt = self.position(at: self.elapsed)
             self.currentPoint = pt
@@ -253,7 +253,7 @@ public final class RouteInterpolator {
         self.onUpdate = onUpdate
         isPlaying = true
 
-        let timer = Timer(fireAt: Date(), interval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer(fire: Date(), interval: 1.0, repeats: true) { [weak self] _ in
             guard let self, self.isPlaying else { return }
             let pt = self.position(at: self.elapsed)
             self.currentPoint = pt
